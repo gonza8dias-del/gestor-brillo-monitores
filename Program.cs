@@ -7,59 +7,54 @@ using System.Windows.Forms;
 
 namespace GestorBrillo
 {
-    public class MonitorExterno
+    // Ventana transparente que oscurece cualquier monitor (funciona en monitores antiguos)
+    public class OverlayForm : Form
     {
-        public IntPtr Handle { get; set; }
-        public string Nombre { get; set; } = "Monitor Externo";
-        public uint Min { get; set; } = 0;
-        public uint Max { get; set; } = 100;
-        public uint Actual { get; set; } = 50;
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")]
+        private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        public OverlayForm(Screen pantalla)
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            BackColor = Color.Black;
+            Opacity = 0.0;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = pantalla.Bounds;
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            // Permite que los clics atraviesen la capa oscura sin bloquear el mouse
+            int style = GetWindowLong(Handle, -20);
+            SetWindowLong(Handle, -20, style | 0x80000 | 0x20);
+        }
+
+        public void AjustarBrillo(int porcentaje)
+        {
+            // 100% = sin oscurecer (0.0), 10% = muy oscuro (0.85 máximo para no quedar en negro total)
+            double opacidad = (100 - Math.Clamp(porcentaje, 10, 100)) * 0.0085;
+            Opacity = opacidad;
+            if (opacidad > 0.01 && !Visible) Show();
+            else if (opacidad <= 0.01 && Visible) Hide();
+        }
     }
 
     public class MainForm : Form
     {
-        // --- APIs de Windows para brillo DDC/CI (Monitores externos) ---
-        [DllImport("user32.dll")]
-        private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
-        private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref Rect lprcMonitor, IntPtr dwData);
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Rect { public int Left, Top, Right, Bottom; }
-
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-        private struct PHYSICAL_MONITOR
-        {
-            public IntPtr hPhysicalMonitor;
-            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
-            public string szPhysicalMonitorDescription;
-        }
-
-        [DllImport("dxva2.dll", SetLastError = true)]
-        private static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint pdwNumberOfPhysicalMonitors);
-
-        [DllImport("dxva2.dll", SetLastError = true)]
-        private static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, uint dwPhysicalMonitorArraySize, [Out] PHYSICAL_MONITOR[] pPhysicalMonitorArray);
-
-        [DllImport("dxva2.dll", SetLastError = true)]
-        private static extern bool GetMonitorBrightness(IntPtr hMonitor, out uint pdwMinimumBrightness, out uint pdwCurrentBrightness, out uint pdwMaximumBrightness);
-
-        [DllImport("dxva2.dll", SetLastError = true)]
-        private static extern bool SetMonitorBrightness(IntPtr hMonitor, uint dwNewBrightness);
-
-        [DllImport("dxva2.dll", SetLastError = true)]
-        private static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, PHYSICAL_MONITOR[] pPhysicalMonitorArray);
-
-        // --- Controles de la interfaz ---
         private FlowLayoutPanel panelControles = new();
         private CheckBox chkTopMost = new();
         private ComboBox comboMonitores = new();
-        private List<Action<int>> aplicarATodos = new();
-        private Action<int>? setBrilloNotebook;
-        private List<MonitorExterno> monitoresExternos = new();
+        private List<OverlayForm> overlays = new();
         private List<TrackBar> slidersNotebook = new();
         private List<TrackBar> slidersExternos = new();
         private List<Label> labelsNotebook = new();
         private List<Label> labelsExternos = new();
+        private bool tieneNotebook = false;
 
         public MainForm()
         {
@@ -72,14 +67,13 @@ namespace GestorBrillo
 
             var lblTitulo = new Label
             {
-                Text = "☀️ Brillo y Escenas de Pantalla",
+                Text = "☀️ Brillo y Escenas (Universal)",
                 Font = new Font("Segoe UI", 14f, FontStyle.Bold),
                 Dock = DockStyle.Top,
                 Height = 46,
                 TextAlign = ContentAlignment.MiddleCenter
             };
 
-            // Barra superior: Selector de pantalla + Siempre visible
             var barraSuperior = new Panel { Dock = DockStyle.Top, Height = 40 };
             comboMonitores.DropDownStyle = ComboBoxStyle.DropDownList;
             comboMonitores.Width = 230;
@@ -96,7 +90,6 @@ namespace GestorBrillo
             barraSuperior.Controls.Add(comboMonitores);
             barraSuperior.Controls.Add(chkTopMost);
 
-            // Panel de Escenas Rápidas
             var panelEscenas = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -105,8 +98,8 @@ namespace GestorBrillo
                 FlowDirection = FlowDirection.LeftToRight
             };
 
-            panelEscenas.Controls.Add(CrearBotonEscena("💼 Trabajo", Color.FromArgb(42, 105, 175), () => AplicarEscena(85, 80)));
-            panelEscenas.Controls.Add(CrearBotonEscena("🌙 Noche", Color.FromArgb(72, 61, 139), () => AplicarEscena(25, 20)));
+            panelEscenas.Controls.Add(CrearBotonEscena("💼 Trabajo", Color.FromArgb(42, 105, 175), () => AplicarEscena(85, 85)));
+            panelEscenas.Controls.Add(CrearBotonEscena("🌙 Noche", Color.FromArgb(72, 61, 139), () => AplicarEscena(25, 30)));
             panelEscenas.Controls.Add(CrearBotonEscena("🎮 Juego", Color.FromArgb(46, 139, 87), () => AplicarEscena(40, 100)));
             panelEscenas.Controls.Add(CrearBotonEscena("↻ Detectar", Color.FromArgb(62, 62, 68), () => DetectarYCargar()));
 
@@ -171,42 +164,44 @@ namespace GestorBrillo
 
         private void AplicarEscena(int brilloNotebook, int brilloExterno)
         {
-            setBrilloNotebook?.Invoke(brilloNotebook);
-            for (int i = 0; i < slidersNotebook.Count; i++)
+            if (tieneNotebook)
             {
-                slidersNotebook[i].Value = Math.Clamp(brilloNotebook, 0, 100);
-                labelsNotebook[i].Text = $"{brilloNotebook}%";
+                EstablecerBrilloNotebook(brilloNotebook);
+                for (int i = 0; i < slidersNotebook.Count; i++)
+                {
+                    slidersNotebook[i].Value = Math.Clamp(brilloNotebook, 10, 100);
+                    labelsNotebook[i].Text = $"{brilloNotebook}%";
+                }
             }
 
-            foreach (var ext in monitoresExternos)
-            {
-                uint val = (uint)(ext.Min + (ext.Max - ext.Min) * (brilloExterno / 100.0));
-                SetMonitorBrightness(ext.Handle, val);
-            }
+            foreach (var ov in overlays)
+                ov.AjustarBrillo(brilloExterno);
+
             for (int i = 0; i < slidersExternos.Count; i++)
             {
-                slidersExternos[i].Value = Math.Clamp(brilloExterno, 0, 100);
+                slidersExternos[i].Value = Math.Clamp(brilloExterno, 10, 100);
                 labelsExternos[i].Text = $"{brilloExterno}%";
             }
         }
 
         private void DetectarYCargar()
         {
+            // Limpiar capas oscuras anteriores
+            foreach (var ov in overlays) ov.Close();
+            overlays.Clear();
             panelControles.Controls.Clear();
-            monitoresExternos.Clear();
             slidersNotebook.Clear();
             slidersExternos.Clear();
             labelsNotebook.Clear();
             labelsExternos.Clear();
-            setBrilloNotebook = null;
 
-            // 1. Pantalla interna de la Notebook (WMI)
+            // 1. Pantalla interna de la Notebook (hardware)
             int? brilloNb = ObtenerBrilloNotebook();
+            tieneNotebook = brilloNb.HasValue;
             if (brilloNb.HasValue)
             {
-                setBrilloNotebook = EstablecerBrilloNotebook;
                 AgregarTarjeta(
-                    "💻 Pantalla Notebook (Integrada)",
+                    "💻 Pantalla Notebook (Hardware)",
                     brilloNb.Value,
                     v => EstablecerBrilloNotebook(v),
                     Color.FromArgb(32, 54, 82),
@@ -214,59 +209,25 @@ namespace GestorBrillo
                 );
             }
 
-            // 2. Monitores externos (DDC/CI)
-            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMonitor, IntPtr hdc, ref Rect rect, IntPtr data) =>
+            // 2. Todas las pantallas conectadas (Software / Capa oscura universal)
+            var screens = Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
             {
-                if (GetNumberOfPhysicalMonitorsFromHMONITOR(hMonitor, out uint count) && count > 0)
-                {
-                    var array = new PHYSICAL_MONITOR[count];
-                    if (GetPhysicalMonitorsFromHMONITOR(hMonitor, count, array))
-                    {
-                        foreach (var pm in array)
-                        {
-                            if (GetMonitorBrightness(pm.hPhysicalMonitor, out uint min, out uint cur, out uint max))
-                            {
-                                var ext = new MonitorExterno
-                                {
-                                    Handle = pm.hPhysicalMonitor,
-                                    Nombre = string.IsNullOrWhiteSpace(pm.szPhysicalMonitorDescription)
-                                        ? $"Monitor Externo {monitoresExternos.Count + 1}"
-                                        : pm.szPhysicalMonitorDescription,
-                                    Min = min,
-                                    Max = max,
-                                    Actual = cur
-                                };
-                                monitoresExternos.Add(ext);
+                var sc = screens[i];
+                // Si ya tenemos control por hardware para la principal de la notebook, la saltamos o agregamos solo las secundarias
+                if (tieneNotebook && sc.Primary && screens.Length > 1) continue;
 
-                                int pct = (max > min) ? (int)((cur - min) * 100 / (max - min)) : 50;
-                                AgregarTarjeta(
-                                    $"🖥️ {ext.Nombre}",
-                                    pct,
-                                    v =>
-                                    {
-                                        uint raw = (uint)(ext.Min + (ext.Max - ext.Min) * (v / 100.0));
-                                        SetMonitorBrightness(ext.Handle, raw);
-                                    },
-                                    Color.FromArgb(44, 44, 48),
-                                    false
-                                );
-                            }
-                        }
-                    }
-                }
-                return true;
-            }, IntPtr.Zero);
+                var overlay = new OverlayForm(sc);
+                overlays.Add(overlay);
 
-            if (panelControles.Controls.Count == 0)
-            {
-                panelControles.Controls.Add(new Label
-                {
-                    Text = "No se detectaron monitores compatibles con control de brillo por software.\n(Asegurate de activar DDC/CI en el menú de tu monitor externo).",
-                    ForeColor = Color.LightGray,
-                    Width = 380,
-                    Height = 80,
-                    Padding = new Padding(8)
-                });
+                string etiqueta = $"🖥️ Pantalla {i + 1} ({sc.Bounds.Width}x{sc.Bounds.Height}) - Software";
+                AgregarTarjeta(
+                    etiqueta,
+                    100,
+                    v => overlay.AjustarBrillo(v),
+                    Color.FromArgb(44, 44, 48),
+                    false
+                );
             }
         }
 
@@ -283,10 +244,10 @@ namespace GestorBrillo
             var lblNombre = new Label
             {
                 Text = titulo,
-                Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
                 Left = 12,
                 Top = 10,
-                Width = 305
+                Width = 310
             };
 
             var lblPct = new Label
@@ -301,9 +262,9 @@ namespace GestorBrillo
 
             var slider = new TrackBar
             {
-                Minimum = 0,
+                Minimum = 10,
                 Maximum = 100,
-                Value = Math.Clamp(valorInicial, 0, 100),
+                Value = Math.Clamp(valorInicial, 10, 100),
                 TickStyle = TickStyle.None,
                 Left = 8,
                 Top = 38,
@@ -341,12 +302,18 @@ namespace GestorBrillo
         {
             try
             {
-                byte b = (byte)Math.Clamp(nivel, 0, 100);
+                byte b = (byte)Math.Clamp(nivel, 10, 100);
                 using var searcher = new ManagementObjectSearcher("root\\WMI", "SELECT * FROM WmiMonitorBrightnessMethods");
                 foreach (ManagementObject obj in searcher.Get())
                     obj.InvokeMethod("WmiSetBrightness", new object[] { uint.MaxValue, b });
             }
             catch { }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            foreach (var ov in overlays) ov.Close();
+            base.OnFormClosed(e);
         }
 
         [STAThread]
